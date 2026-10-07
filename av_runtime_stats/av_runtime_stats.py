@@ -1,9 +1,13 @@
 import argparse
 import json
+import mimetypes
+import os
+import requests
 import subprocess
 import sys
 
 import boto3
+from botocore.exceptions import ClientError
 
 def get_signed_url(s3_client, bucket, obj):
     """
@@ -19,7 +23,7 @@ def get_signed_url(s3_client, bucket, obj):
 
     return presigned_url
 
-def get_media_paths():
+def get_media_keys_from_opensearch():
     """
     Parse json files containing media metadata from opensearch
     """
@@ -95,27 +99,80 @@ def get_media_paths():
             if format in ["audio", "video"]:
                 paths.append(child.get("media").get("path"))
 
-    return paths
+    keys = [path.removeprefix("s3://rikolti-content/") for path in paths]
 
-def fetch_media_info():
+    with open("opensearch_media_keys.json", "w") as f:
+        f.write(json.dumps(keys))
+
+def get_media_keys_from_s3():
+    keys = []
+    missing_extensions = []
+    no_mimetype = []
+
+    s3_client = boto3.client('s3')
+    paginator = s3_client.get_paginator('list_objects_v2')
+    bucket = "rikolti-content"
+    pages = paginator.paginate(
+        Bucket=bucket,
+        Prefix="media/"
+    )
+
+    for page in pages:
+        for item in page['Contents']:
+            key = item['Key']
+            mimetype, encoding = mimetypes.guess_file_type(key)
+            if not os.path.splitext(key)[1]:
+                missing_extensions.append(key)
+            elif not mimetype:
+                no_mimetype.append(key)
+            elif mimetype.startswith(('video/', 'audio/')):
+                keys.append(key)
+
+
+    with open("s3_keys_missing_extensions.json", "w") as f:
+        f.write(json.dumps(missing_extensions))
+
+    with open("s3_keys_no_mimetype.json", "w") as f:
+            f.write(json.dumps(no_mimetype))
+
+    with open("s3_media_keys.json", "w") as f:
+            f.write(json.dumps(keys))
+
+    return keys
+
+def fetch_media_info(prod_only):
     rikolti_content_bucket = "rikolti-content"
     mediainfo_bucket = "pad-nuxeo"
     s3_client = boto3.client('s3')
-    for path in get_media_paths():
-        rikolti_key = path.removeprefix("s3://rikolti-content/")
-        signed_url = get_signed_url(s3_client, rikolti_content_bucket, rikolti_key)
-        mediainfo = subprocess.check_output(["mediainfo", "--full", "--output=JSON", signed_url])
 
-        mediainfo_key = f"av_runtime/mediainfo/{path.removeprefix('s3://rikolti-content/media/')}.json"
-        print(f"Writing s3://{mediainfo_bucket}/{mediainfo_key}")
+    if prod_only:
+        media_keys = get_media_keys_from_opensearch()
+    else:
+        media_keys = get_media_keys_from_s3()
+
+    for rikolti_content_media_key in media_keys:
+        mediainfo_key = f"av_runtime/mediainfo/{rikolti_content_media_key.removeprefix('media/')}.json"
+
         try:
-            s3_client.put_object(
-                ACL='bucket-owner-full-control',
+            s3_client.head_object(
                 Bucket=mediainfo_bucket,
-                Key=mediainfo_key,
-                Body=mediainfo)
-        except Exception as e:
-            print(f"ERROR loading to S3: {e}")
+                Key=mediainfo_key
+            )
+            # print(f"Already exists: s3://{mediainfo_bucket}/{mediainfo_key}")
+        except ClientError:
+            print(f"Does not exist: s3://{mediainfo_bucket}/{mediainfo_key}")
+            signed_url = get_signed_url(s3_client, rikolti_content_bucket, rikolti_content_media_key)
+            mediainfo = subprocess.check_output(["mediainfo", "--full", "--output=JSON", signed_url])
+
+            print(f"Writing s3://{mediainfo_bucket}/{mediainfo_key}")
+            try:
+                s3_client.put_object(
+                    ACL='bucket-owner-full-control',
+                    Bucket=mediainfo_bucket,
+                    Key=mediainfo_key,
+                    Body=mediainfo)
+            except Exception as e:
+                print(f"ERROR loading to S3: {e}")
 
 def extract_collection_info(metadata, campuses, collections):
     for hit in metadata.get("hits").get("hits"):
@@ -238,7 +295,7 @@ def main(params):
     '''
     if params.fetch_mediainfo:
         print("Getting mediainfo")
-        fetch_media_info()
+        fetch_media_info(params.prod_only)
 
     print("Assembling stats")
     stats = {}
@@ -266,6 +323,7 @@ def main(params):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="create nuxeo a/v runtime report")
     parser.add_argument('--fetch_mediainfo', help="fetch mediainfo", action="store_true")
+    parser.add_argument('--prod_only', help='count only files on calisphere prod', action='store_true')
 
     args = parser.parse_args()
     sys.exit(main(args))
