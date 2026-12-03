@@ -1,0 +1,7 @@
+git template:
+  path: av-runtime-stats.yaml
+  type: file
+parameters:
+  SourceVersion: main
+  EcrRepo: nuxeo-av-runtime-stats
+  EcsClusterName: nuxeo
