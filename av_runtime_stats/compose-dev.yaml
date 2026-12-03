@@ -11,4 +11,4 @@ services:
     env_file: env.docker
     entrypoint: ["tail", "-f", "/dev/null"]
     volumes:
-      - ./av_runtime_stats.py:/nuxeo-extent-stats/av_runtime_stats/av_runtime_stats.py
+      - ./:/nuxeo-extent-stats/av_runtime_stats

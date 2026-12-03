@@ -8,3 +8,4 @@ output/
 OLD/
 tmp/
 env.docker.dev
+env.local.sh
